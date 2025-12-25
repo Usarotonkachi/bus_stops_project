@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bus Stops Finder</title>
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background-color: #f8f9fa;
+            padding: 20px 0;
+        }
+        .container {
+            max-width: 800px;
+        }
+        .card {
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        .bus-btn {
+            margin: 5px;
+            min-width: 60px;
+        }
+        .arrival-item {
+            padding: 10px;
+            border-bottom: 1px solid #dee2e6;
+        }
+        .arrival-item:last-child {
+            border-bottom: none;
+        }
+        .spinner-border-sm {
+            width: 1rem;
+            height: 1rem;
+        }
+        .autocomplete-list {
+            position: absolute;
+            z-index: 1000;
+            background: white;
+            border: 1px solid #ced4da;
+            border-radius: 0.375rem;
+            max-height: 300px;
+            overflow-y: auto;
+            width: 100%;
+            display: none;
+        }
+        .autocomplete-item {
+            padding: 8px 12px;
+            cursor: pointer;
+            border-bottom: 1px solid #f0f0f0;
+        }
+        .autocomplete-item:hover {
+            background-color: #f8f9fa;
+        }
+        .autocomplete-item:last-child {
+            border-bottom: none;
+        }
+        .input-wrapper {
+            position: relative;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <div class="card-header bg-primary text-white">
+                <h1 class="h4 mb-0">🚌 Bus Stops Finder</h1>
+            </div>
+            <div class="card-body">
+                <!-- Region Input -->
+                <div class="mb-3">
+                    <label for="regionInput" class="form-label">Region</label>
+                    <div class="input-wrapper">
+                        <input type="text" class="form-control" id="regionInput" placeholder="Select or type region name" autocomplete="off">
+                        <div class="autocomplete-list" id="regionAutocomplete"></div>
+                    </div>
+                </div>
+
+                <!-- Stop Input -->
+                <div class="mb-3">
+                    <label for="stopInput" class="form-label">Bus Stop</label>
+                    <div class="input-wrapper">
+                        <input type="text" class="form-control" id="stopInput" placeholder="Select or type stop name" autocomplete="off" disabled>
+                        <div class="autocomplete-list" id="stopAutocomplete"></div>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="mb-3 d-flex gap-2">
+                    <button class="btn btn-primary" id="loadBusesBtn" disabled>
+                        <span class="spinner-border spinner-border-sm d-none" id="busesSpinner"></span>
+                        Load Buses
+                    </button>
+                    <button class="btn btn-secondary" id="clearBtn">Clear All</button>
+                    <button class="btn btn-info" id="locationBtn">
+                        <span class="spinner-border spinner-border-sm d-none" id="locationSpinner"></span>
+                        Use My Location
+                    </button>
+                </div>
+
+                <!-- Buses Display -->
+                <div class="mb-3" id="busesContainer" style="display: none;">
+                    <label class="form-label">Available Buses:</label>
+                    <div id="busesList"></div>
+                </div>
+
+                <!-- Arrivals Display -->
+                <div class="mb-3" id="arrivalsContainer" style="display: none;">
+                    <label class="form-label">Arrival Times:</label>
+                    <div class="card">
+                        <div class="card-body">
+                            <h6 class="card-subtitle mb-2 text-muted" id="arrivalsTitle"></h6>
+                            <div id="arrivalsList"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap 5 JS Bundle -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    
+    <script>
+        const API_BASE = '/api';
+        let regions = [];
+        let stops = [];
+        let selectedRegion = '';
+        let selectedStop = '';
+        let selectedBus = '';
+        let userLocation = null;
+
+        // Initialize on page load
+        document.addEventListener('DOMContentLoaded', function() {
+            loadRegions();
+            setupEventListeners();
+            autoDetectLocation();
+        });
+
+        // Setup event listeners
+        function setupEventListeners() {
+            // Region input
+            const regionInput = document.getElementById('regionInput');
+            regionInput.addEventListener('input', handleRegionInput);
+            regionInput.addEventListener('focus', function() {
+                if (regionInput.value) {
+                    showRegionAutocomplete();
+                }
+            });
+
+            // Stop input
+            const stopInput = document.getElementById('stopInput');
+            stopInput.addEventListener('input', handleStopInput);
+            stopInput.addEventListener('focus', function() {
+                if (stopInput.value && stops.length > 0) {
+                    showStopAutocomplete();
+                }
+            });
+
+            // Click outside to close autocomplete
+            document.addEventListener('click', function(e) {
+                if (!e.target.closest('.input-wrapper')) {
+                    hideAllAutocomplete();
+                }
+            });
+
+            // Load buses button
+            document.getElementById('loadBusesBtn').addEventListener('click', loadBuses);
+
+            // Clear button
+            document.getElementById('clearBtn').addEventListener('click', clearAll);
+
+            // Location button
+            document.getElementById('locationBtn').addEventListener('click', autoDetectLocation);
+        }
+
+        // Load regions from API
+        async function loadRegions() {
+            try {
+                const response = await fetch(`${API_BASE}/regions`);
+                const data = await response.json();
+                regions = data.regions || [];
+            } catch (error) {
+                console.error('Error loading regions:', error);
+                showAlert('Failed to load regions', 'danger');
+            }
+        }
+
+        // Handle region input
+        function handleRegionInput(e) {
+            const value = e.target.value.toLowerCase();
+            if (!value) {
+                hideAllAutocomplete();
+                selectedRegion = '';
+                clearStopAndBuses();
+                return;
+            }
+
+            const filtered = regions.filter(r => r.toLowerCase().includes(value));
+            displayRegionAutocomplete(filtered);
+        }
+
+        // Display region autocomplete
+        function displayRegionAutocomplete(filtered) {
+            const container = document.getElementById('regionAutocomplete');
+            container.innerHTML = '';
+            
+            if (filtered.length === 0) {
+                container.style.display = 'none';
+                return;
+            }
+
+            filtered.forEach(region => {
+                const item = document.createElement('div');
+                item.className = 'autocomplete-item';
+                item.textContent = region;
+                item.addEventListener('click', function() {
+                    selectRegion(region);
+                });
+                container.appendChild(item);
+            });
+
+            container.style.display = 'block';
+        }
+
+        function showRegionAutocomplete() {
+            if (document.getElementById('regionInput').value) {
+                handleRegionInput({target: document.getElementById('regionInput')});
+            }
+        }
+
+        // Select region
+        function selectRegion(region) {
+            selectedRegion = region;
+            document.getElementById('regionInput').value = region;
+            hideAllAutocomplete();
+            clearStopAndBuses();
+            loadStops();
+        }
+
+        // Load stops for selected region
+        async function loadStops() {
+            if (!selectedRegion) return;
+
+            const stopInput = document.getElementById('stopInput');
+            stopInput.disabled = true;
+            
+            try {
+                const response = await fetch(`${API_BASE}/stops?region=${encodeURIComponent(selectedRegion)}`);
+                const data = await response.json();
+                stops = data.stops || [];
+                
+                stopInput.disabled = false;
+                stopInput.placeholder = `Select or type stop name (${stops.length} stops available)`;
+            } catch (error) {
+                console.error('Error loading stops:', error);
+                showAlert('Failed to load stops', 'danger');
+                stopInput.disabled = false;
+            }
+        }
+
+        // Handle stop input
+        function handleStopInput(e) {
+            const value = e.target.value.toLowerCase();
+            if (!value) {
+                hideAllAutocomplete();
+                selectedStop = '';
+                document.getElementById('loadBusesBtn').disabled = true;
+                return;
+            }
+
+            const filtered = stops.filter(s => s.stop_name.toLowerCase().includes(value));
+            displayStopAutocomplete(filtered);
+        }
+
+        // Display stop autocomplete
+        function displayStopAutocomplete(filtered) {
+            const container = document.getElementById('stopAutocomplete');
+            container.innerHTML = '';
+            
+            if (filtered.length === 0) {
+                container.style.display = 'none';
+                return;
+            }
+
+            filtered.forEach(stop => {
+                const item = document.createElement('div');
+                item.className = 'autocomplete-item';
+                item.textContent = stop.stop_name;
+                item.addEventListener('click', function() {
+                    selectStop(stop.stop_name);
+                });
+                container.appendChild(item);
+            });
+
+            container.style.display = 'block';
+        }
+
+        function showStopAutocomplete() {
+            if (document.getElementById('stopInput').value) {
+                handleStopInput({target: document.getElementById('stopInput')});
+            }
+        }
+
+        // Select stop
+        function selectStop(stopName) {
+            selectedStop = stopName;
+            document.getElementById('stopInput').value = stopName;
+            hideAllAutocomplete();
+            document.getElementById('loadBusesBtn').disabled = false;
+            hideArrivals();
+        }
+
+        // Load buses for selected stop
+        async function loadBuses() {
+            if (!selectedStop) {
+                showAlert('Please select a stop first', 'warning');
+                return;
+            }
+
+            const spinner = document.getElementById('busesSpinner');
+            const btn = document.getElementById('loadBusesBtn');
+            spinner.classList.remove('d-none');
+            btn.disabled = true;
+
+            try {
+                const response = await fetch(`${API_BASE}/buses?stop=${encodeURIComponent(selectedStop)}`);
+                const data = await response.json();
+                const buses = data.buses || [];
+                
+                displayBuses(buses);
+            } catch (error) {
+                console.error('Error loading buses:', error);
+                showAlert('Failed to load buses', 'danger');
+            } finally {
+                spinner.classList.add('d-none');
+                btn.disabled = false;
+            }
+        }
+
+        // Display buses as buttons
+        function displayBuses(buses) {
+            const container = document.getElementById('busesContainer');
+            const list = document.getElementById('busesList');
+            list.innerHTML = '';
+
+            if (buses.length === 0) {
+                container.style.display = 'none';
+                showAlert('No buses found for this stop', 'info');
+                return;
+            }
+
+            buses.forEach(bus => {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-outline-primary bus-btn';
+                btn.textContent = bus;
+                btn.addEventListener('click', function(e) {
+                    selectBus(bus);
+                });
+                list.appendChild(btn);
+            });
+
+            container.style.display = 'block';
+            hideArrivals();
+        }
+
+        // Select bus and load arrivals
+        function selectBus(busNumber) {
+            selectedBus = busNumber;
+            
+            // Highlight selected bus button
+            document.querySelectorAll('.bus-btn').forEach(btn => {
+                if (btn.textContent === busNumber) {
+                    btn.classList.remove('btn-outline-primary');
+                    btn.classList.add('btn-primary');
+                } else {
+                    btn.classList.remove('btn-primary');
+                    btn.classList.add('btn-outline-primary');
+                }
+            });
+            
+            loadArrivals();
+        }
+
+        // Load arrivals for selected stop and bus
+        async function loadArrivals() {
+            if (!selectedStop || !selectedBus) return;
+
+            try {
+                const response = await fetch(`${API_BASE}/arrivals?stop=${encodeURIComponent(selectedStop)}&bus=${encodeURIComponent(selectedBus)}`);
+                const data = await response.json();
+                const arrivals = data.arrivals || [];
+                
+                displayArrivals(arrivals);
+            } catch (error) {
+                console.error('Error loading arrivals:', error);
+                showAlert('Failed to load arrival times', 'danger');
+            }
+        }
+
+        // Display arrivals
+        function displayArrivals(arrivals) {
+            const container = document.getElementById('arrivalsContainer');
+            const list = document.getElementById('arrivalsList');
+            const title = document.getElementById('arrivalsTitle');
+            
+            list.innerHTML = '';
+            title.textContent = `Bus ${selectedBus} at ${selectedStop}`;
+
+            if (arrivals.length === 0) {
+                list.innerHTML = '<p class="text-muted">No arrival times available</p>';
+                container.style.display = 'block';
+                return;
+            }
+
+            arrivals.forEach(arrival => {
+                const item = document.createElement('div');
+                item.className = 'arrival-item';
+                
+                const time = formatTime(arrival.arrival_time);
+                let html = `<strong>${time}</strong>`;
+                if (arrival.direction) {
+                    html += ` <span class="text-muted">→ ${arrival.direction}</span>`;
+                }
+                
+                item.innerHTML = html;
+                list.appendChild(item);
+            });
+
+            container.style.display = 'block';
+        }
+
+        // Format time display
+        function formatTime(timeStr) {
+            if (!timeStr) return '';
+            const parts = timeStr.split(':');
+            if (parts.length >= 2) {
+                return `${parts[0]}:${parts[1]}`;
+            }
+            return timeStr;
+        }
+
+        // Hide arrivals
+        function hideArrivals() {
+            document.getElementById('arrivalsContainer').style.display = 'none';
+        }
+
+        // Auto-detect user location
+        function autoDetectLocation() {
+            const spinner = document.getElementById('locationSpinner');
+            spinner.classList.remove('d-none');
+
+            if (!navigator.geolocation) {
+                showAlert('Geolocation is not supported by your browser', 'warning');
+                spinner.classList.add('d-none');
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                async function(position) {
+                    userLocation = {
+                        lat: position.coords.latitude,
+                        lng: position.coords.longitude
+                    };
+                    
+                    try {
+                        const response = await fetch(`${API_BASE}/nearest?lat=${userLocation.lat}&lng=${userLocation.lng}`);
+                        const data = await response.json();
+                        
+                        if (data.stop) {
+                            selectedRegion = data.stop.stop_region;
+                            selectedStop = data.stop.stop_name;
+                            
+                            document.getElementById('regionInput').value = selectedRegion;
+                            document.getElementById('stopInput').value = selectedStop;
+                            
+                            await loadStops();
+                            await loadBuses();
+                            
+                            showAlert('Location detected! Nearest stop loaded.', 'success');
+                        }
+                    } catch (error) {
+                        console.error('Error finding nearest stop:', error);
+                        showAlert('Failed to find nearest stop', 'danger');
+                    } finally {
+                        spinner.classList.add('d-none');
+                    }
+                },
+                function(error) {
+                    console.error('Geolocation error:', error);
+                    showAlert('Failed to get your location. Please allow location access.', 'warning');
+                    spinner.classList.add('d-none');
+                }
+            );
+        }
+
+        // Clear all fields
+        function clearAll() {
+            selectedRegion = '';
+            selectedStop = '';
+            selectedBus = '';
+            
+            document.getElementById('regionInput').value = '';
+            document.getElementById('stopInput').value = '';
+            document.getElementById('stopInput').disabled = true;
+            document.getElementById('loadBusesBtn').disabled = true;
+            
+            document.getElementById('busesContainer').style.display = 'none';
+            hideArrivals();
+            
+            hideAllAutocomplete();
+        }
+
+        // Clear stop and buses (when region changes)
+        function clearStopAndBuses() {
+            selectedStop = '';
+            selectedBus = '';
+            
+            document.getElementById('stopInput').value = '';
+            document.getElementById('stopInput').disabled = true;
+            document.getElementById('loadBusesBtn').disabled = true;
+            
+            document.getElementById('busesContainer').style.display = 'none';
+            hideArrivals();
+        }
+
+        // Hide all autocomplete lists
+        function hideAllAutocomplete() {
+            document.getElementById('regionAutocomplete').style.display = 'none';
+            document.getElementById('stopAutocomplete').style.display = 'none';
+        }
+
+        // Show alert message
+        function showAlert(message, type) {
+            // Remove existing alerts
+            const existing = document.querySelector('.alert');
+            if (existing) {
+                existing.remove();
+            }
+
+            const alert = document.createElement('div');
+            alert.className = `alert alert-${type} alert-dismissible fade show`;
+            alert.innerHTML = `
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+            `;
+            
+            const cardBody = document.querySelector('.card-body');
+            cardBody.insertBefore(alert, cardBody.firstChild);
+            
+            // Auto-dismiss after 5 seconds
+            setTimeout(() => {
+                if (alert.parentNode) {
+                    alert.remove();
+                }
+            }, 5000);
+        }
+    </script>
+</body>
+</html>
+
